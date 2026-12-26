@@ -32,13 +32,13 @@
 
 ## ✨ About
 
-I built **App Warden** as a personal side project because I wanted a straightforward, dark AMOLED tool to inspect the apps sitting on my phone — permissions, embedded trackers, manifest flags, CVEs, and APK hashes — without digging through cluttered menus or ad-heavy security apps.
+I built **App Warden** as a personal side project because I wanted a straightforward, dark AMOLED tool to inspect the apps sitting on my phone (permissions, embedded trackers, manifest flags, CVEs, and APK hashes) without digging through cluttered menus or ad-heavy security apps.
 
 Everything runs right on your device, your VirusTotal API key stays encrypted in the Android Keystore, and there are zero analytics or telemetry SDKs inside App Warden itself.
 
 <br>
 
-> **A small note:** This is a personal hobby project built out of curiosity — please go easy on the judging! Because it's just a personal side project, **updates won't be frequent** (I'll tweak things whenever I get free time). Feedback, bug reports, and pull requests are always welcome.
+> **A small note:** This is a personal hobby project built out of curiosity, so please go easy on the judging! Because it's just a personal side project, **updates won't be frequent** (I'll tweak things whenever I get free time). Feedback, bug reports, and pull requests are always welcome.
 >
 > **Disclaimer:** App Warden's scans, scores, and rule checks are informational helpers to give you better visibility into installed apps and APKs. They are not a replacement for full endpoint protection or professional security auditing.
 
@@ -95,7 +95,7 @@ Everything runs right on your device, your VirusTotal API key stays encrypted in
 
 ### Flexible Scan Modes
 
-Choose how deep each scan goes right from the split button on the Home card — or set your favorite default in **Settings → Default Scan Type**:
+Choose how deep each scan goes right from the split button on the Home card, or set your favorite default in **Settings → Default Scan Type**:
 
 | Mode | What it does |
 | :--- | :--- |
@@ -112,7 +112,7 @@ Choose how deep each scan goes right from the split button on the Home card — 
 
 - **On-Device OWASP Mobile Top 10 Checks:** Fast single-pass DEX and manifest inspection covering credential leaks (**M1**), cleartext traffic & HTTP endpoints (**M5**), misconfigurations (**M8**), broad storage exposure (**M9**), and weak cryptography (**M10**).
 - **Android IPC & Security Tips Audit (`X/18`):** Checks exported activities, services, broadcast receivers (properly exempting OS-protected broadcasts), content providers, backup flags, `debuggable`, `testOnly`, and SDK baselines.
-- **Special Privilege Auditing & Actions:** Flags sensitive access like **Accessibility**, **Display Over Other Apps**, **Device Admin**, **Notification Access**, **Usage Access**, and **Install Unknown Apps** — with one-tap Android Settings shortcuts and automatic `ON_RESUME` re-verification.
+- **Special Privilege Auditing & Actions:** Flags sensitive access like **Accessibility**, **Display Over Other Apps**, **Device Admin**, **Notification Access**, **Usage Access**, and **Install Unknown Apps**, with one-tap Android Settings shortcuts and automatic `ON_RESUME` re-verification.
 - **External APK Analyzer:** Inspect `.apk` files before installing them via the **Scan APK File** picker or `Open with App Warden`, with URI validation, ZIP magic checking, and a 512 MB cap.
 - **AI Summary Helper:** Tap the sparkle star button inside any app's details to copy a complete, neatly formatted security report (metadata, VT verdict, 18 Audit checks, CVEs, trackers, permissions, and signatures) ready for Gemini or your favorite assistant.
 - **Separate Severity Notifications:** Independent Android notification channels for **High**, **Medium**, and **Low** risk alerts so you can tune them directly in Android App Info.
@@ -130,16 +130,16 @@ Choose how deep each scan goes right from the split button on the Home card — 
 
 Grab the latest signed APK from the **[GitHub Releases](https://github.com/Unicorn-Artist/App-Warden/releases)** page:
 
-- **`app-universal-release.apk`** — Works on all Android 8.0+ (API 26–35) phones and emulators.
-- **`app-arm64-v8a-release.apk`** — Smaller build for modern 64-bit ARM devices.
-- **`app-armeabi-v7a-release.apk`** — Smaller build for older 32-bit ARM devices.
-- **`app-x86_64-release.apk` / `app-x86-release.apk`** — For Android emulators and x86 devices.
+- **`app-universal-release.apk`**: Works on all Android 8.0+ (API 26 to 35) phones and emulators.
+- **`app-arm64-v8a-release.apk`**: Smaller build for modern 64-bit ARM devices.
+- **`app-armeabi-v7a-release.apk`**: Smaller build for older 32-bit ARM devices.
+- **`app-x86_64-release.apk` / `app-x86-release.apk`**: For Android emulators and x86 devices.
 
 <br>
 
 ### Add a Free VirusTotal API Key *(3 quick steps)*
 
-VirusTotal is completely optional — Offline Scan and Cloud Sync Scan work out of the box without a key.
+VirusTotal is completely optional. Offline Scan and Cloud Sync Scan work out of the box without a key.
 
 1. Create a free account at [virustotal.com](https://virustotal.com) and copy your **64-character API key** from your profile's API Key page.
 2. Open **App Warden → Settings → VirusTotal Key**, paste it in, and tap **Save Key**.
@@ -178,13 +178,11 @@ keyPassword=YOUR_PASSWORD
 
 App Warden wouldn't exist without the awesome open-source projects, security databases, and design work that inspired it:
 
-- **[AppManager](https://github.com/muntashirakon/AppManager)** by MuntashirAkon — for pioneering thorough, open-source Android app inspection.
-- **[helper-for-morphe](https://github.com/rushiranpise/helper-for-morphe)** — for the clean VirusTotal v3 `/overall_quotas` check and report parsing approach.
-- **[Exodus Privacy](https://exodus-privacy.eu.org/)** — for open tracker signatures and keeping mobile privacy transparent.
-- **[OSV.dev](https://osv.dev/)** & **[NVD NIST](https://nvd.nist.gov/)** — for public vulnerability and CVE feeds.
-- **[OWASP MASVS / MASTG](https://github.com/OWASP/owasp-mastg)** & **[Android Security Tips](https://developer.android.com/privacy-and-security/security-tips)** — for practical mobile security testing guidance.
-- **SecAudit / Droynis** — for inspiration around actionable on-device security checks and hardening flows.
-- **[BitChord](https://github.com/kushagrasinghx/BitChord)** & **[Zenith](https://github.com/1372Slash/Zenith)** — for the clean, breathable README layout and Material 3 presentation inspiration.
+- **[AppManager](https://github.com/muntashirakon/AppManager)** by MuntashirAkon: for pioneering thorough, open-source Android app inspection.
+- **[helper-for-morphe](https://github.com/rushiranpise/helper-for-morphe)**: for the clean VirusTotal v3 `/overall_quotas` check and report parsing approach.
+- **[Exodus Privacy](https://exodus-privacy.eu.org/)**: for open tracker signatures and keeping mobile privacy transparent.
+- **[OSV.dev](https://osv.dev/)** & **[NVD NIST](https://nvd.nist.gov/)**: for public vulnerability and CVE feeds.
+- **[OWASP MASVS / MASTG](https://github.com/OWASP/owasp-mastg)** & **[Android Security Tips](https://developer.android.com/privacy-and-security/security-tips)**: for practical mobile security testing guidance.
 
 <br>
 
