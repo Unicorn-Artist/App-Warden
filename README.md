@@ -180,6 +180,7 @@ App Warden wouldn't exist without the awesome open-source projects, security dat
 
 - **[AppManager](https://github.com/muntashirakon/AppManager)** by MuntashirAkon: for pioneering thorough, open-source Android app inspection.
 - **[Exodus Privacy](https://exodus-privacy.eu.org/)**: for open tracker signatures and keeping mobile privacy transparent.
+- **[VirusTotal](https://virustotal.com/)**: for the optional SHA-256 hash lookup and multi-engine malware scanning API.
 - **[OSV.dev](https://osv.dev/)** & **[NVD NIST](https://nvd.nist.gov/)**: for public vulnerability and CVE feeds.
 - **[OWASP MASVS / MASTG](https://github.com/OWASP/owasp-mastg)** & **[Android Security Tips](https://developer.android.com/privacy-and-security/security-tips)**: for practical mobile security testing guidance.
 

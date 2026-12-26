@@ -28,6 +28,8 @@ Note on Third-Party Acknowledgments & Inspirations:
   (https://exodus-privacy.eu.org/).
 - Vulnerability data queried from OSV.dev (https://osv.dev/) and
   NVD NIST (https://nvd.nist.gov/).
+- Optional APK hash lookup and file scanning powered by VirusTotal
+  (https://virustotal.com/).
 - Android permissions and security checks follow OWASP MASTG
   (https://github.com/OWASP/owasp-mastg) and Android Security Tips
   (https://developer.android.com/privacy-and-security/security-tips).
