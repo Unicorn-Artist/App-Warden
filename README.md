@@ -38,7 +38,7 @@ Everything runs right on your device, your VirusTotal API key stays encrypted in
 
 <br>
 
-> **A small note:** This is a personal hobby project built out of curiosity — please go easy on the judging! Feedback, bug reports, and pull requests are always welcome.
+> **A small note:** This is a personal hobby project built out of curiosity — please go easy on the judging! Because it's just a personal side project, **updates won't be frequent** (I'll tweak things whenever I get free time). Feedback, bug reports, and pull requests are always welcome.
 >
 > **Disclaimer:** App Warden's scans, scores, and rule checks are informational helpers to give you better visibility into installed apps and APKs. They are not a replacement for full endpoint protection or professional security auditing.
 
