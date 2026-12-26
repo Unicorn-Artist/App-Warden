@@ -23,8 +23,7 @@ SOFTWARE.
 ---
 Note on Third-Party Acknowledgments & Inspirations:
 - Concepts and security feature ideas inspired by AppManager
-  (https://github.com/muntashirakon/AppManager, GPL-3.0-or-later) and
-  helper-for-morphe (https://github.com/rushiranpise/helper-for-morphe).
+  (https://github.com/muntashirakon/AppManager, GPL-3.0-or-later).
 - Tracker signature format and data sourced from Exodus Privacy
   (https://exodus-privacy.eu.org/).
 - Vulnerability data queried from OSV.dev (https://osv.dev/) and

@@ -21,11 +21,10 @@ import java.net.UnknownHostException
 import java.util.concurrent.TimeUnit
 
 /**
- * VirusTotal API v3 client modeled directly after rushiranpise/helper-for-morphe's VirusTotalScanner.
+ * VirusTotal API v3 client built with OkHttp and org.json.
  *
- * Key details matched from helper-for-morphe:
  * - Quota endpoint: GET /api/v3/users/{apiKey}/overall_quotas (read-only, does NOT consume quota,
- *   returns hourly / daily / monthly buckets — avoids the 403/401 error from /users/{apiKey}).
+ *   returns hourly / daily / monthly buckets).
  * - Error parser: extracts VirusTotal's own `error.message` (e.g. "HTTP 401: Wrong API key").
  * - Report lookup: GET /api/v3/files/{sha256} with automatic 429 rolling-60s window wait + retry
  *   and non-JSON transient response retries.
@@ -149,7 +148,7 @@ class VirusTotalClient {
         key.length == 64 && key.all { it in '0'..'9' || it in 'a'..'f' || it in 'A'..'F' }
 
     /**
-     * Query VirusTotal's read-only overall_quotas endpoint (matches helper-for-morphe exactly).
+     * Query VirusTotal's read-only overall_quotas endpoint.
      * Does NOT consume API quota.
      */
     suspend fun testApiKey(apiKey: String): VtQuotaStatus = withContext(Dispatchers.IO) {
@@ -289,7 +288,7 @@ class VirusTotalClient {
                     )
                 }
 
-                // Retry up to 3x if upstream returns non-JSON 2xx (matches helper-for-morphe)
+                // Retry up to 3x if upstream returns non-JSON 2xx
                 var currentBody = body
                 for (attempt in 1..3) {
                     if (isJsonObject(currentBody)) {
