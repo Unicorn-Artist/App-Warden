@@ -1,3 +1,5 @@
+import com.android.build.api.variant.FilterConfiguration
+import com.android.build.gradle.internal.api.BaseVariantOutputImpl
 import java.util.Properties
 
 plugins {
@@ -86,6 +88,16 @@ android {
     packaging {
         resources {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
+        }
+    }
+
+    applicationVariants.all {
+        val ver = versionName
+        val btName = buildType.name
+        outputs.all {
+            val out = this as BaseVariantOutputImpl
+            val abiFilter = out.getFilter(FilterConfiguration.FilterType.ABI.name) ?: "universal"
+            out.outputFileName = "AppWarden-v${ver}-${abiFilter}-${btName}.apk"
         }
     }
 }
