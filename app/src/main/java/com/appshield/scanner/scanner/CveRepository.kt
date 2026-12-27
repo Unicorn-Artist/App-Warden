@@ -1,6 +1,7 @@
 package com.appshield.scanner.scanner
 
 import android.content.Context
+import android.os.Build
 import com.appshield.scanner.BuildConfig
 import com.appshield.scanner.model.AppSummary
 import com.appshield.scanner.model.CveFinding
@@ -29,15 +30,18 @@ import java.util.TimeZone
 import java.util.concurrent.TimeUnit
 
 /**
- * Queries real public CVE databases per official API specs with strict installed-version
- * filtering, version-keyed disk caching (schema v3), and 24h auto-sync:
- * - OSV.dev: POST https://api.osv.dev/v1/query with exact installed "version".
+ * Queries real public CVE databases using packageName + versionName only (never APK hashes),
+ * with strict version-range matching via [CveVersionMatcher], Android OS release-year floor
+ * enforcement, version-keyed disk caching (schema v4), and 24h auto-sync:
+ * - OSV.dev: POST https://api.osv.dev/v1/query with exact installed "version"; every returned
+ *   advisory is validated strictly against affected[].ranges[].events[] (introduced, fixed,
+ *   last_affected) and explicit affected[].versions[].
  *   Note: OSV's "Android" ecosystem tracks AOSP source paths (e.g. platform/frameworks/base)
  *   rather than Play Store APK package IDs, so user apps normally return 0 hits (no false positives).
  * - NVD NIST v2.0: GET https://services.nvd.nist.gov/rest/json/cves/2.0
  *   Uses official virtualMatchString + versionStart/versionEnd (including) for known CPEs,
  *   paced at >= 6.2s per request to comply with NVD's anonymous 5 req / 30s rate limit.
- *   All results are also verified locally against CPE product, OS, and version bounds.
+ *   All results are also verified locally against CPE product, OS, year floor, and version bounds.
  */
 class CveRepository(private val context: Context) {
 
@@ -207,14 +211,15 @@ class CveRepository(private val context: Context) {
             }
 
             val combined = LinkedHashMap<String, CveFinding>()
+            val isOsOrSystem = isSystemOrOsPackage(app)
 
-            // 1. OSV.dev exact package + installed version query
-            queryOsv(app.packageName, normVer).forEach { combined.putIfAbsent(it.id, it) }
+            // 1. OSV.dev exact package + installed version query with strict range verification
+            queryOsv(app.packageName, normVer, isOsOrSystem).forEach { combined.putIfAbsent(it.id, it) }
 
-            // 2. NVD NIST recent-window query with strict CPE product, OS & version-range filtering
+            // 2. NVD NIST query with official CPE version-range matching & OS release-year floor
             val target = buildNvdTarget(app)
             if (target != null) {
-                queryNvd(target, normVer).forEach { combined.putIfAbsent(it.id, it) }
+                queryNvd(target, normVer, isOsOrSystem).forEach { combined.putIfAbsent(it.id, it) }
             }
 
             val list = combined.values.take(10).toList()
@@ -242,7 +247,9 @@ class CveRepository(private val context: Context) {
                     async {
                         val normVer = normalizeVersion(app.versionName)
                         val hits = if (normVer.isNotEmpty()) {
-                            osvSem.withPermit { queryOsv(app.packageName, normVer) }
+                            osvSem.withPermit {
+                                queryOsv(app.packageName, normVer, isSystemOrOsPackage(app))
+                            }
                         } else emptyList()
                         app.packageName to hits
                     }
@@ -254,12 +261,17 @@ class CveRepository(private val context: Context) {
                 .mapNotNull { app ->
                     val normVer = normalizeVersion(app.versionName)
                     val target = if (normVer.isNotEmpty()) buildNvdTarget(app) else null
-                    if (target != null) Triple(app.packageName, target, normVer) else null
+                    if (target != null) Triple(app, target, normVer) else null
                 }
                 .take(4)
             val nvdMap = HashMap<String, List<CveFinding>>()
             for (triple in nvdTargets) {
-                nvdMap[triple.first] = queryNvd(triple.second, triple.third)
+                val (targetApp, nvdTarget, normVer) = triple
+                nvdMap[targetApp.packageName] = queryNvd(
+                    target = nvdTarget,
+                    installedVersion = normVer,
+                    isSystemOrOsPkg = isSystemOrOsPackage(targetApp)
+                )
             }
 
             // 3. Merge into version-keyed cache and persist ONCE atomically
@@ -309,7 +321,14 @@ class CveRepository(private val context: Context) {
         }
     }
 
-    private fun queryOsv(packageName: String, installedVersion: String): List<CveFinding> = runCatching {
+    private fun isSystemOrOsPackage(app: AppSummary): Boolean =
+        app.isSystemApp || app.packageName in HIGH_PROFILE_SYSTEM_PACKAGES
+
+    private fun queryOsv(
+        packageName: String,
+        installedVersion: String,
+        isSystemOrOsPkg: Boolean
+    ): List<CveFinding> = runCatching {
         val payload = JSONObject().apply {
             put("version", installedVersion)
             put("package", JSONObject().apply {
@@ -326,10 +345,22 @@ class CveRepository(private val context: Context) {
             val body = resp.body?.string().orEmpty()
             val vulns = JSONObject(body).optJSONArray("vulns") ?: return emptyList()
             val out = ArrayList<CveFinding>()
-            for (i in 0 until minOf(vulns.length(), 8)) {
+            val sdkInt = Build.VERSION.SDK_INT
+            for (i in 0 until minOf(vulns.length(), 15)) {
                 val v = vulns.getJSONObject(i)
                 val id = v.optString("id")
                 if (id.isBlank()) continue
+                // Strictly verify affected.ranges.events (introduced/fixed/last_affected),
+                // explicit versions list, package name, and Android OS release year floor
+                if (!CveVersionMatcher.matchesOsvVulnerability(
+                        vuln = v,
+                        packageName = packageName,
+                        installedVersion = installedVersion,
+                        deviceSdkInt = sdkInt,
+                        isSystemOrOsPackage = isSystemOrOsPkg
+                    )
+                ) continue
+
                 val summary = v.optString("summary")
                     .ifBlank { v.optString("details").take(140) }
                     .ifBlank { "Advisory reported in OSV.dev for v$installedVersion" }
@@ -346,12 +377,17 @@ class CveRepository(private val context: Context) {
                         url = "https://osv.dev/vulnerability/$id"
                     )
                 )
+                if (out.size >= 8) break
             }
             out
         }
     }.getOrDefault(emptyList())
 
-    private suspend fun queryNvd(target: NvdTarget, installedVersion: String): List<CveFinding> {
+    private suspend fun queryNvd(
+        target: NvdTarget,
+        installedVersion: String,
+        isSystemOrOsPkg: Boolean
+    ): List<CveFinding> {
         awaitNvdSlot()
         return runCatching {
             val url = if (!target.virtualMatchCpe.isNullOrBlank()) {
@@ -381,12 +417,20 @@ class CveRepository(private val context: Context) {
                 val body = resp.body?.string().orEmpty()
                 val arr = JSONObject(body).optJSONArray("vulnerabilities") ?: return emptyList()
                 val out = ArrayList<CveFinding>()
+                val sdkInt = Build.VERSION.SDK_INT
                 for (i in 0 until arr.length()) {
                     val cve = arr.getJSONObject(i).optJSONObject("cve") ?: continue
                     val id = cve.optString("id")
                     if (id.isBlank()) continue
-                    // Strictly keep ONLY CVEs whose CPE configuration marks this installed version vulnerable
-                    if (!isCveAffectingVersion(cve, target.productTokens, installedVersion)) continue
+                    // Strictly keep ONLY CVEs passing Android OS release year floor and CPE version bounds
+                    if (!CveVersionMatcher.matchesNvdCve(
+                            cve = cve,
+                            productTokens = target.productTokens,
+                            installedVersion = installedVersion,
+                            deviceSdkInt = sdkInt,
+                            isSystemOrOsPackage = isSystemOrOsPkg
+                        )
+                    ) continue
 
                     val descs = cve.optJSONArray("descriptions")
                     var desc = "CVE affecting installed version v$installedVersion."
@@ -423,113 +467,15 @@ class CveRepository(private val context: Context) {
         }.getOrDefault(emptyList())
     }
 
-    /**
-     * Checks NVD v2.0 configurations[].nodes[].cpeMatch[] strictly so only CVEs
-     * whose vulnerable product + Android platform + version range match the currently
-     * installed version are reported.
-     */
-    private fun isCveAffectingVersion(
-        cve: JSONObject,
-        productTokens: Set<String>,
-        installedVersion: String
-    ): Boolean {
-        val configs = cve.optJSONArray("configurations") ?: return false
-        for (cIdx in 0 until configs.length()) {
-            val nodes = configs.optJSONObject(cIdx)?.optJSONArray("nodes") ?: continue
-            var nodeHasNonAndroidOs = false
-            var nodeHasAndroidOs = false
-            val appMatches = ArrayList<JSONObject>()
+    internal fun normalizeVersion(raw: String): String =
+        CveVersionMatcher.normalizeVersion(raw)
 
-            for (nIdx in 0 until nodes.length()) {
-                val cpeMatches = nodes.optJSONObject(nIdx)?.optJSONArray("cpeMatch") ?: continue
-                for (mIdx in 0 until cpeMatches.length()) {
-                    val m = cpeMatches.optJSONObject(mIdx) ?: continue
-                    val criteria = m.optString("criteria", "").lowercase(Locale.US)
-                    val parts = criteria.split(':')
-                    if (parts.size < 6) continue
-                    val partType = parts[2] // 'a' = app, 'o' = os, 'h' = hardware
-                    val product = parts[4]
-                    if (partType == "o") {
-                        if (product.contains("android")) nodeHasAndroidOs = true
-                        else if (product != "*" && product != "-") nodeHasNonAndroidOs = true
-                    } else if (partType == "a" && m.optBoolean("vulnerable", false)) {
-                        val prodParts = product.split('_', '-')
-                        if (product in productTokens || prodParts.any { it in productTokens }) {
-                            appMatches.add(m)
-                        }
-                    }
-                }
-            }
-
-            // If this configuration restricts to another OS (e.g. Windows/iOS/macOS only), skip it
-            if (nodeHasNonAndroidOs && !nodeHasAndroidOs) continue
-
-            for (m in appMatches) {
-                if (isCpeVersionMatch(m, installedVersion)) return true
-            }
-        }
-        return false
-    }
-
-    private fun isCpeVersionMatch(cpeMatch: JSONObject, installedVersion: String): Boolean {
-        val criteria = cpeMatch.optString("criteria", "")
-        val parts = criteria.split(':')
-        val exactVer = if (parts.size > 5) parts[5] else "*"
-
-        val startInc = cpeMatch.optString("versionStartIncluding").takeIf { it.isNotBlank() }
-        val startExc = cpeMatch.optString("versionStartExcluding").takeIf { it.isNotBlank() }
-        val endInc = cpeMatch.optString("versionEndIncluding").takeIf { it.isNotBlank() }
-        val endExc = cpeMatch.optString("versionEndExcluding").takeIf { it.isNotBlank() }
-        val hasRange = startInc != null || startExc != null || endInc != null || endExc != null
-
-        if (!hasRange) {
-            // Never blindly match wildcard "*" / "-" (avoids flagging patched versions)
-            if (exactVer.isBlank() || exactVer == "*" || exactVer == "-") return false
-            val normExact = normalizeVersion(exactVer)
-            return normExact.isNotEmpty() && compareVersions(installedVersion, normExact) == 0
-        }
-
-        if (startInc != null) {
-            val s = normalizeVersion(startInc)
-            if (s.isNotEmpty() && compareVersions(installedVersion, s) < 0) return false
-        }
-        if (startExc != null) {
-            val s = normalizeVersion(startExc)
-            if (s.isNotEmpty() && compareVersions(installedVersion, s) <= 0) return false
-        }
-        if (endInc != null) {
-            val e = normalizeVersion(endInc)
-            if (e.isNotEmpty() && compareVersions(installedVersion, e) > 0) return false
-        }
-        if (endExc != null) {
-            val e = normalizeVersion(endExc)
-            if (e.isNotEmpty() && compareVersions(installedVersion, e) >= 0) return false
-        }
-        return true
-    }
-
-    internal fun normalizeVersion(raw: String): String {
-        if (raw.isBlank() || raw == "—") return ""
-        val match = VERSION_REGEX.find(raw) ?: return ""
-        return match.value
-    }
-
-    internal fun compareVersions(a: String, b: String): Int {
-        val pa = a.split('.').map { it.toLongOrNull() ?: 0L }
-        val pb = b.split('.').map { it.toLongOrNull() ?: 0L }
-        val len = maxOf(pa.size, pb.size)
-        for (i in 0 until len) {
-            val va = if (i < pa.size) pa[i] else 0L
-            val vb = if (i < pb.size) pb[i] else 0L
-            if (va != vb) return va.compareTo(vb)
-        }
-        return 0
-    }
+    internal fun compareVersions(a: String, b: String): Int =
+        CveVersionMatcher.compareVersions(a, b)
 
     companion object {
-        private const val CACHE_SCHEMA_VERSION = 3
+        private const val CACHE_SCHEMA_VERSION = 4
         private const val NVD_MIN_INTERVAL_MS = 6_200L
-        private val VERSION_REGEX = Regex("""\d+(?:\.\d+)*""")
 
         private val GENERIC_SEGMENTS = setOf(
             "android", "google", "apps", "internal", "providers", "systemui",

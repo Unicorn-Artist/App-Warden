@@ -595,6 +595,9 @@ class VirusTotalClient {
             ?.key
 
         val suggested = attrs.optJSONArray("threat_names")?.optString(0)?.takeIf { it.isNotBlank() }
+            ?: attrs.optJSONObject("popular_threat_classification")
+                ?.optString("suggested_threat_label")
+                ?.takeIf { it.isNotBlank() }
             ?: sandboxNames.firstOrNull()
             ?: mostCommonLabel
 

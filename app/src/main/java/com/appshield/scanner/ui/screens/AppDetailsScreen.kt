@@ -564,7 +564,7 @@ fun AppDetailsScreen(
                             }
                         }
 
-                        // Compact secondary AppManager utilities
+                        // Compact secondary app utilities
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(8.dp)

@@ -251,10 +251,10 @@ object PermissionSecurityValidator {
                 id = "allow_backup",
                 title = "Data Backup Exposure (allowBackup)",
                 status = if (!allowBackup || isSystem) PermissionCheckStatus.PASS else PermissionCheckStatus.WARN,
-                summary = if (allowBackup) {
-                    "android:allowBackup is enabled — local app data may be backed up or extracted via USB."
-                } else {
-                    "android:allowBackup=\"false\" protects local app data from backup extraction."
+                summary = when {
+                    allowBackup && isSystem -> "android:allowBackup is enabled (exempted for privileged system app)."
+                    allowBackup -> "android:allowBackup is enabled. Local app data may be backed up or extracted via USB."
+                    else -> "android:allowBackup=\"false\" protects local app data from backup extraction."
                 },
                 remediation = "Set android:allowBackup=\"false\" or exclude sensitive files using fullBackupContent."
             )
