@@ -674,11 +674,11 @@ fun AppDetailsScreen(
                         .horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    val vtCountLabel = report.vtResult?.takeIf { it.found }?.let { it.malicious + it.suspicious } ?: report.riskFindings.size
+                    val vtTabLabel = report.vtResult?.takeIf { it.found }?.let { "VirusTotal (${it.malicious + it.suspicious})" } ?: "VirusTotal"
                     val secPassed = report.securityChecks.count { it.status == PermissionCheckStatus.PASS }
                     val secTotal = report.securityChecks.size
                     DetailTabPill(
-                        text = "VirusTotal ($vtCountLabel)",
+                        text = vtTabLabel,
                         selected = activeTab == DetailTab.VIRUSTOTAL,
                         onClick = { activeTab = DetailTab.VIRUSTOTAL }
                     )

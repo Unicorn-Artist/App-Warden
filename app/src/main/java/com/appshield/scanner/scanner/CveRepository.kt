@@ -1,6 +1,7 @@
 package com.appshield.scanner.scanner
 
 import android.content.Context
+import com.appshield.scanner.BuildConfig
 import com.appshield.scanner.model.AppSummary
 import com.appshield.scanner.model.CveFinding
 import kotlinx.coroutines.Dispatchers
@@ -19,12 +20,18 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.net.URLEncoder
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.TimeZone
 import java.util.concurrent.TimeUnit
 
 /**
- * Queries real public CVE databases with disk caching and 24h auto-sync:
- * - OSV.dev: POST https://api.osv.dev/v1/query
+ * Queries real public CVE databases with strict installed-version filtering,
+ * version-keyed disk caching (schema v2), and 24h auto-sync:
+ * - OSV.dev: POST https://api.osv.dev/v1/query (passes exact installed version)
  * - NVD NIST v2.0: GET https://services.nvd.nist.gov/rest/json/cves/2.0
+ *   (recent 115-day window + strict CPE product, OS, and version-range matching)
  */
 class CveRepository(private val context: Context) {
 
@@ -37,8 +44,13 @@ class CveRepository(private val context: Context) {
     private val cacheFile: File
         get() = File(context.filesDir, "cve_cache.json")
 
+    private data class CachedCveEntry(
+        val versionName: String,
+        val items: List<CveFinding>
+    )
+
     @Volatile
-    private var memoryCache: HashMap<String, List<CveFinding>> = HashMap()
+    private var memoryCache: HashMap<String, CachedCveEntry> = HashMap()
 
     @Volatile
     private var loaded = false
@@ -47,28 +59,36 @@ class CveRepository(private val context: Context) {
         if (loaded) return
         synchronized(this) {
             if (loaded) return
-            val map = HashMap<String, List<CveFinding>>()
+            val map = HashMap<String, CachedCveEntry>()
             runCatching {
                 if (cacheFile.exists()) {
                     val root = JSONObject(cacheFile.readText(Charsets.UTF_8))
-                    val keys = root.keys()
-                    while (keys.hasNext()) {
-                        val pkg = keys.next()
-                        val arr = root.optJSONArray(pkg) ?: continue
-                        val list = ArrayList<CveFinding>(arr.length())
-                        for (i in 0 until arr.length()) {
-                            val o = arr.getJSONObject(i)
-                            list.add(
-                                CveFinding(
-                                    id = o.optString("id"),
-                                    source = o.optString("src", "OSV.dev"),
-                                    severity = o.optString("sev", "MEDIUM"),
-                                    summary = o.optString("sum"),
-                                    url = o.optString("url")
-                                )
-                            )
+                    // Automatically ignore legacy v1 cache that lacked version filtering
+                    if (root.optInt("schema", 1) == CACHE_SCHEMA_VERSION) {
+                        val entries = root.optJSONObject("entries")
+                        if (entries != null) {
+                            val keys = entries.keys()
+                            while (keys.hasNext()) {
+                                val pkg = keys.next()
+                                val entryObj = entries.optJSONObject(pkg) ?: continue
+                                val ver = entryObj.optString("ver", "")
+                                val arr = entryObj.optJSONArray("items") ?: continue
+                                val list = ArrayList<CveFinding>(arr.length())
+                                for (i in 0 until arr.length()) {
+                                    val o = arr.getJSONObject(i)
+                                    list.add(
+                                        CveFinding(
+                                            id = o.optString("id"),
+                                            source = o.optString("src", "OSV.dev"),
+                                            severity = o.optString("sev", "MEDIUM"),
+                                            summary = o.optString("sum"),
+                                            url = o.optString("url")
+                                        )
+                                    )
+                                }
+                                map[pkg] = CachedCveEntry(versionName = ver, items = list)
+                            }
                         }
-                        map[pkg] = list
                     }
                 }
             }
@@ -79,11 +99,11 @@ class CveRepository(private val context: Context) {
 
     private fun persist() {
         runCatching {
-            val root = JSONObject()
+            val entriesObj = JSONObject()
             val snapshot = synchronized(this) { HashMap(memoryCache) }
-            for ((pkg, list) in snapshot) {
+            for ((pkg, entry) in snapshot) {
                 val arr = JSONArray()
-                list.forEach { f ->
+                entry.items.forEach { f ->
                     arr.put(
                         JSONObject().apply {
                             put("id", f.id)
@@ -94,7 +114,17 @@ class CveRepository(private val context: Context) {
                         }
                     )
                 }
-                root.put(pkg, arr)
+                entriesObj.put(
+                    pkg,
+                    JSONObject().apply {
+                        put("ver", entry.versionName)
+                        put("items", arr)
+                    }
+                )
+            }
+            val root = JSONObject().apply {
+                put("schema", CACHE_SCHEMA_VERSION)
+                put("entries", entriesObj)
             }
             val tmp = File(cacheFile.parentFile, "${cacheFile.name}.tmp")
             tmp.writeText(root.toString(), Charsets.UTF_8)
@@ -105,14 +135,25 @@ class CveRepository(private val context: Context) {
         }
     }
 
-    fun getCachedForPackage(packageName: String): List<CveFinding> {
+    /**
+     * Returns cached CVEs only if they match the currently installed versionName.
+     * Pass null to retrieve the entry regardless of version (e.g. aggregate count).
+     */
+    fun getCachedForPackage(packageName: String, currentVersionName: String? = null): List<CveFinding> {
         ensureLoaded()
-        return synchronized(this) { memoryCache[packageName].orEmpty() }
+        return synchronized(this) {
+            val entry = memoryCache[packageName] ?: return@synchronized emptyList()
+            if (currentVersionName != null && entry.versionName != normalizeVersion(currentVersionName)) {
+                emptyList()
+            } else {
+                entry.items
+            }
+        }
     }
 
     fun totalCachedCves(): Int {
         ensureLoaded()
-        return synchronized(this) { memoryCache.values.sumOf { it.size } }
+        return synchronized(this) { memoryCache.values.sumOf { it.items.size } }
     }
 
     fun clearCache() {
@@ -124,37 +165,48 @@ class CveRepository(private val context: Context) {
     }
 
     /**
-     * Query OSV.dev + NVD NIST for a single app/package and cache the result.
+     * Query OSV.dev + NVD NIST for a single app's currently installed version and cache it.
      */
     suspend fun checkAppCves(app: AppSummary, forceRefresh: Boolean = false): List<CveFinding> =
         withContext(Dispatchers.IO) {
             ensureLoaded()
+            val normVer = normalizeVersion(app.versionName)
             if (!forceRefresh) {
                 val existing = synchronized(this@CveRepository) { memoryCache[app.packageName] }
-                if (existing != null) return@withContext existing
+                if (existing != null && existing.versionName == normVer) {
+                    return@withContext existing.items
+                }
+            }
+
+            if (normVer.isEmpty()) {
+                synchronized(this@CveRepository) {
+                    memoryCache[app.packageName] = CachedCveEntry("", emptyList())
+                }
+                persist()
+                return@withContext emptyList()
             }
 
             val combined = LinkedHashMap<String, CveFinding>()
 
-            // 1. OSV.dev query (exact package identifier in Android / Maven ecosystem)
-            queryOsv(app.packageName).forEach { combined.putIfAbsent(it.id, it) }
+            // 1. OSV.dev exact package + installed version query
+            queryOsv(app.packageName, normVer).forEach { combined.putIfAbsent(it.id, it) }
 
-            // 2. NVD NIST keyword query (conservative: only distinctive non-generic package names/segments)
-            val keyword = pickSearchKeyword(app)
-            if (keyword != null) {
-                queryNvd(keyword).forEach { combined.putIfAbsent(it.id, it) }
+            // 2. NVD NIST recent-window query with strict CPE product, OS & version-range filtering
+            val target = buildNvdTarget(app)
+            if (target != null) {
+                queryNvd(target, normVer).forEach { combined.putIfAbsent(it.id, it) }
             }
 
             val list = combined.values.take(10).toList()
             synchronized(this@CveRepository) {
-                memoryCache[app.packageName] = list
+                memoryCache[app.packageName] = CachedCveEntry(versionName = normVer, items = list)
             }
             persist()
             list
         }
 
     /**
-     * Fast parallel OSV.dev + paced NVD sync with a single atomic cache write at the end.
+     * Fast parallel OSV.dev + paced NVD sync with strict version matching and one atomic write.
      */
     suspend fun syncCvesForApps(apps: List<AppSummary>): Result<Int> = withContext(Dispatchers.IO) {
         runCatching {
@@ -163,33 +215,45 @@ class CveRepository(private val context: Context) {
                 .filter { !it.isSystemApp || it.packageName in HIGH_PROFILE_SYSTEM_PACKAGES }
                 .take(12)
 
-            // 1. Query OSV.dev in parallel (fast, ~0.5-1.5s total)
+            // 1. Query OSV.dev in parallel using each app's exact installed version
             val osvSem = Semaphore(4)
             val osvMap = coroutineScope {
                 prioritized.map { app ->
                     async {
-                        app.packageName to osvSem.withPermit { queryOsv(app.packageName) }
+                        val normVer = normalizeVersion(app.versionName)
+                        val hits = if (normVer.isNotEmpty()) {
+                            osvSem.withPermit { queryOsv(app.packageName, normVer) }
+                        } else emptyList()
+                        app.packageName to hits
                     }
                 }.awaitAll().toMap()
             }
 
-            // 2. Query NVD with tight timeouts & short pacing for distinctive packages (max 8)
+            // 2. Query NVD with recent window & strict CPE version-range checks (max 8 targets)
             val nvdTargets = prioritized
-                .mapNotNull { app -> pickSearchKeyword(app)?.let { kw -> app.packageName to kw } }
+                .mapNotNull { app ->
+                    val normVer = normalizeVersion(app.versionName)
+                    val target = if (normVer.isNotEmpty()) buildNvdTarget(app) else null
+                    if (target != null) Triple(app.packageName, target, normVer) else null
+                }
                 .take(8)
             val nvdMap = HashMap<String, List<CveFinding>>()
-            for ((idx, pair) in nvdTargets.withIndex()) {
-                nvdMap[pair.first] = queryNvd(pair.second)
+            for ((idx, triple) in nvdTargets.withIndex()) {
+                nvdMap[triple.first] = queryNvd(triple.second, triple.third)
                 if (idx < nvdTargets.lastIndex) delay(500L)
             }
 
-            // 3. Merge into memory and persist ONCE atomically
+            // 3. Merge into version-keyed cache and persist ONCE atomically
             synchronized(this@CveRepository) {
                 for (app in prioritized) {
+                    val normVer = normalizeVersion(app.versionName)
                     val combined = LinkedHashMap<String, CveFinding>()
                     osvMap[app.packageName].orEmpty().forEach { combined.putIfAbsent(it.id, it) }
                     nvdMap[app.packageName].orEmpty().forEach { combined.putIfAbsent(it.id, it) }
-                    memoryCache[app.packageName] = combined.values.take(10).toList()
+                    memoryCache[app.packageName] = CachedCveEntry(
+                        versionName = normVer,
+                        items = combined.values.take(10).toList()
+                    )
                 }
             }
             persist()
@@ -197,24 +261,37 @@ class CveRepository(private val context: Context) {
         }
     }
 
-    private fun pickSearchKeyword(app: AppSummary): String? {
-        val pkg = app.packageName.lowercase()
-        // Avoid noisy single-word queries like "settings" or "phone" or our own package
+    private data class NvdTarget(
+        val keyword: String,
+        val productTokens: Set<String>
+    )
+
+    private fun buildNvdTarget(app: AppSummary): NvdTarget? {
+        val pkg = app.packageName.lowercase(Locale.US)
         if (pkg == context.packageName) return null
         val segments = pkg.split('.').filter { it.length >= 4 && it !in GENERIC_SEGMENTS }
         return when {
-            pkg.contains("webview") -> "android webview"
-            pkg.contains("chrome") -> "google chrome android"
-            pkg.contains("youtube") -> "youtube android"
-            pkg.contains("gms") -> "google play services"
-            segments.size >= 2 -> "${segments[0]} ${segments.last()} android"
-            segments.size == 1 && !app.isSystemApp -> "${segments[0]} android"
+            pkg.contains("webview") -> NvdTarget("android webview", setOf("webview", "chrome"))
+            pkg.contains("chrome") -> NvdTarget("google chrome android", setOf("chrome"))
+            pkg.contains("youtube") -> NvdTarget("youtube android", setOf("youtube"))
+            pkg.contains("gms") -> NvdTarget("google play services", setOf("play_services", "gms"))
+            pkg.contains("brave") -> NvdTarget("brave browser android", setOf("brave"))
+            pkg.contains("outlook") -> NvdTarget("microsoft outlook android", setOf("outlook"))
+            segments.size >= 2 -> {
+                val product = segments.last()
+                NvdTarget("${segments[0]} $product android", setOf(product))
+            }
+            segments.size == 1 && !app.isSystemApp -> {
+                val product = segments[0]
+                NvdTarget("$product android", setOf(product))
+            }
             else -> null
         }
     }
 
-    private fun queryOsv(packageName: String): List<CveFinding> = runCatching {
+    private fun queryOsv(packageName: String, installedVersion: String): List<CveFinding> = runCatching {
         val payload = JSONObject().apply {
+            put("version", installedVersion)
             put("package", JSONObject().apply {
                 put("name", packageName)
                 put("ecosystem", "Android")
@@ -235,10 +312,10 @@ class CveRepository(private val context: Context) {
                 if (id.isBlank()) continue
                 val summary = v.optString("summary")
                     .ifBlank { v.optString("details").take(140) }
-                    .ifBlank { "Advisory reported in OSV.dev" }
+                    .ifBlank { "Advisory reported in OSV.dev for v$installedVersion" }
                 val sev = v.optJSONObject("database_specific")?.optString("severity")
                     ?.takeIf { it.isNotBlank() }
-                    ?.uppercase()
+                    ?.uppercase(Locale.US)
                     ?: "MEDIUM"
                 out.add(
                     CveFinding(
@@ -254,12 +331,20 @@ class CveRepository(private val context: Context) {
         }
     }.getOrDefault(emptyList())
 
-    private fun queryNvd(keyword: String): List<CveFinding> = runCatching {
-        val enc = URLEncoder.encode(keyword, "UTF-8")
-        val url = "https://services.nvd.nist.gov/rest/json/cves/2.0?keywordSearch=$enc&resultsPerPage=5"
+    private fun queryNvd(target: NvdTarget, installedVersion: String): List<CveFinding> = runCatching {
+        val enc = URLEncoder.encode(target.keyword, "UTF-8")
+        val nowMs = System.currentTimeMillis()
+        // Query recent 115-day window (within NVD v2.0 120-day max) to avoid ancient historical CVEs
+        val startMs = nowMs - 115L * 24L * 60L * 60L * 1000L
+        val fmt = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.US).apply {
+            timeZone = TimeZone.getTimeZone("UTC")
+        }
+        val pubStart = URLEncoder.encode(fmt.format(Date(startMs)), "UTF-8")
+        val pubEnd = URLEncoder.encode(fmt.format(Date(nowMs)), "UTF-8")
+        val url = "https://services.nvd.nist.gov/rest/json/cves/2.0?keywordSearch=$enc&pubStartDate=$pubStart&pubEndDate=$pubEnd&noRejected&resultsPerPage=20"
         val req = Request.Builder()
             .url(url)
-            .header("User-Agent", "AppWarden-Android/1.0")
+            .header("User-Agent", "AppWarden-Android/${BuildConfig.VERSION_NAME}")
             .get()
             .build()
         client.newCall(req).execute().use { resp ->
@@ -267,12 +352,15 @@ class CveRepository(private val context: Context) {
             val body = resp.body?.string().orEmpty()
             val arr = JSONObject(body).optJSONArray("vulnerabilities") ?: return emptyList()
             val out = ArrayList<CveFinding>()
-            for (i in 0 until minOf(arr.length(), 5)) {
+            for (i in 0 until arr.length()) {
                 val cve = arr.getJSONObject(i).optJSONObject("cve") ?: continue
                 val id = cve.optString("id")
                 if (id.isBlank()) continue
+                // Strictly keep ONLY CVEs whose CPE configuration marks this installed version vulnerable
+                if (!isCveAffectingVersion(cve, target.productTokens, installedVersion)) continue
+
                 val descs = cve.optJSONArray("descriptions")
-                var desc = "CVE listed in NVD NIST database."
+                var desc = "CVE affecting installed version v$installedVersion."
                 if (descs != null) {
                     for (j in 0 until descs.length()) {
                         val d = descs.getJSONObject(j)
@@ -294,17 +382,124 @@ class CveRepository(private val context: Context) {
                     CveFinding(
                         id = id,
                         source = "NVD",
-                        severity = sev.uppercase(),
+                        severity = sev.uppercase(Locale.US),
                         summary = desc.take(180),
                         url = "https://nvd.nist.gov/vuln/detail/$id"
                     )
                 )
+                if (out.size >= 8) break
             }
             out
         }
     }.getOrDefault(emptyList())
 
+    /**
+     * Checks NVD v2.0 configurations[].nodes[].cpeMatch[] strictly so only CVEs
+     * whose vulnerable product + Android platform + version range match the currently
+     * installed version are reported.
+     */
+    private fun isCveAffectingVersion(
+        cve: JSONObject,
+        productTokens: Set<String>,
+        installedVersion: String
+    ): Boolean {
+        val configs = cve.optJSONArray("configurations") ?: return false
+        for (cIdx in 0 until configs.length()) {
+            val nodes = configs.optJSONObject(cIdx)?.optJSONArray("nodes") ?: continue
+            var nodeHasNonAndroidOs = false
+            var nodeHasAndroidOs = false
+            val appMatches = ArrayList<JSONObject>()
+
+            for (nIdx in 0 until nodes.length()) {
+                val cpeMatches = nodes.optJSONObject(nIdx)?.optJSONArray("cpeMatch") ?: continue
+                for (mIdx in 0 until cpeMatches.length()) {
+                    val m = cpeMatches.optJSONObject(mIdx) ?: continue
+                    val criteria = m.optString("criteria", "").lowercase(Locale.US)
+                    val parts = criteria.split(':')
+                    if (parts.size < 6) continue
+                    val partType = parts[2] // 'a' = app, 'o' = os, 'h' = hardware
+                    val product = parts[4]
+                    if (partType == "o") {
+                        if (product.contains("android")) nodeHasAndroidOs = true
+                        else if (product != "*" && product != "-") nodeHasNonAndroidOs = true
+                    } else if (partType == "a" && m.optBoolean("vulnerable", false)) {
+                        val prodParts = product.split('_', '-')
+                        if (product in productTokens || prodParts.any { it in productTokens }) {
+                            appMatches.add(m)
+                        }
+                    }
+                }
+            }
+
+            // If this configuration restricts to another OS (e.g. Windows/iOS/macOS only), skip it
+            if (nodeHasNonAndroidOs && !nodeHasAndroidOs) continue
+
+            for (m in appMatches) {
+                if (isCpeVersionMatch(m, installedVersion)) return true
+            }
+        }
+        return false
+    }
+
+    private fun isCpeVersionMatch(cpeMatch: JSONObject, installedVersion: String): Boolean {
+        val criteria = cpeMatch.optString("criteria", "")
+        val parts = criteria.split(':')
+        val exactVer = if (parts.size > 5) parts[5] else "*"
+
+        val startInc = cpeMatch.optString("versionStartIncluding").takeIf { it.isNotBlank() }
+        val startExc = cpeMatch.optString("versionStartExcluding").takeIf { it.isNotBlank() }
+        val endInc = cpeMatch.optString("versionEndIncluding").takeIf { it.isNotBlank() }
+        val endExc = cpeMatch.optString("versionEndExcluding").takeIf { it.isNotBlank() }
+        val hasRange = startInc != null || startExc != null || endInc != null || endExc != null
+
+        if (!hasRange) {
+            // Never blindly match wildcard "*" / "-" (avoids flagging patched versions)
+            if (exactVer.isBlank() || exactVer == "*" || exactVer == "-") return false
+            val normExact = normalizeVersion(exactVer)
+            return normExact.isNotEmpty() && compareVersions(installedVersion, normExact) == 0
+        }
+
+        if (startInc != null) {
+            val s = normalizeVersion(startInc)
+            if (s.isNotEmpty() && compareVersions(installedVersion, s) < 0) return false
+        }
+        if (startExc != null) {
+            val s = normalizeVersion(startExc)
+            if (s.isNotEmpty() && compareVersions(installedVersion, s) <= 0) return false
+        }
+        if (endInc != null) {
+            val e = normalizeVersion(endInc)
+            if (e.isNotEmpty() && compareVersions(installedVersion, e) > 0) return false
+        }
+        if (endExc != null) {
+            val e = normalizeVersion(endExc)
+            if (e.isNotEmpty() && compareVersions(installedVersion, e) >= 0) return false
+        }
+        return true
+    }
+
+    internal fun normalizeVersion(raw: String): String {
+        if (raw.isBlank() || raw == "—") return ""
+        val match = VERSION_REGEX.find(raw) ?: return ""
+        return match.value
+    }
+
+    internal fun compareVersions(a: String, b: String): Int {
+        val pa = a.split('.').map { it.toLongOrNull() ?: 0L }
+        val pb = b.split('.').map { it.toLongOrNull() ?: 0L }
+        val len = maxOf(pa.size, pb.size)
+        for (i in 0 until len) {
+            val va = if (i < pa.size) pa[i] else 0L
+            val vb = if (i < pb.size) pb[i] else 0L
+            if (va != vb) return va.compareTo(vb)
+        }
+        return 0
+    }
+
     companion object {
+        private const val CACHE_SCHEMA_VERSION = 2
+        private val VERSION_REGEX = Regex("""\d+(?:\.\d+)*""")
+
         private val GENERIC_SEGMENTS = setOf(
             "android", "google", "apps", "internal", "providers", "systemui",
             "overlay", "theme", "config", "settings", "service", "services",

@@ -257,7 +257,7 @@ class AppShieldViewModel(application: Application) : AndroidViewModel(applicatio
                                 cacheDirty = true
                             }
                         }
-                        val cachedCves = cveRepo.getCachedForPackage(fresh.packageName)
+                        val cachedCves = cveRepo.getCachedForPackage(fresh.packageName, fresh.versionName)
                         fresh.copy(
                             trackerCount = hit.trackerCount,
                             permissionCount = hit.permissionCount.takeIf { it > 0 } ?: fresh.permissionCount,
@@ -269,7 +269,7 @@ class AppShieldViewModel(application: Application) : AndroidViewModel(applicatio
                             isScanned = hit.isScanned,
                             vulnFailCount = hit.vulnFailCount,
                             vulnWarnCount = hit.vulnWarnCount,
-                            cveCount = maxOf(hit.cveCount, cachedCves.size),
+                            cveCount = cachedCves.size,
                             hasVulnCheck = hit.hasVulnCheck
                         )
                     } else fresh
@@ -448,7 +448,7 @@ class AppShieldViewModel(application: Application) : AndroidViewModel(applicatio
                     _uiState.update { state ->
                         val merged = state.apps.map { a ->
                             val u = snapshotBatch[a.packageName]
-                            val cachedCves = cveRepo.getCachedForPackage(a.packageName).size
+                            val cachedCves = cveRepo.getCachedForPackage(a.packageName, a.versionName).size
                             if (u != null) {
                                 a.copy(
                                     vulnFailCount = u.vulnFailCount,
@@ -456,10 +456,10 @@ class AppShieldViewModel(application: Application) : AndroidViewModel(applicatio
                                     hasVulnCheck = true,
                                     permissionCount = u.permissionCount.takeIf { it > 0 } ?: a.permissionCount,
                                     dangerousPermissionCount = u.dangerousPermissionCount,
-                                    cveCount = maxOf(a.cveCount, cachedCves)
+                                    cveCount = cachedCves
                                 )
                             } else {
-                                a.copy(cveCount = maxOf(a.cveCount, cachedCves))
+                                a.copy(cveCount = cachedCves)
                             }
                         }
                         state.copy(apps = merged)
@@ -503,11 +503,11 @@ class AppShieldViewModel(application: Application) : AndroidViewModel(applicatio
                     _uiState.update { state ->
                         val merged = state.apps.map { a ->
                             val updated = copy[a.packageName] ?: return@map a
-                            val cachedCves = cveRepo.getCachedForPackage(a.packageName).size
+                            val cachedCves = cveRepo.getCachedForPackage(a.packageName, a.versionName).size
                             updated.copy(
                                 vtMalicious = a.vtMalicious ?: updated.vtMalicious,
                                 vtTotal = a.vtTotal ?: updated.vtTotal,
-                                cveCount = maxOf(a.cveCount, cachedCves)
+                                cveCount = cachedCves
                             )
                         }
                         state.copy(apps = merged)
@@ -798,9 +798,7 @@ class AppShieldViewModel(application: Application) : AndroidViewModel(applicatio
                                     } else {
                                         analyzer.quickScanSummary(existing)
                                     }
-                                    val pkgCveCount = if (shouldSyncCloud) {
-                                        cveRepo.getCachedForPackage(scanned.packageName).size
-                                    } else scanned.cveCount
+                                    val pkgCveCount = cveRepo.getCachedForPackage(scanned.packageName, scanned.versionName).size
 
                                     var vtMal: Int? = scanned.vtMalicious
                                     var vtTot: Int? = scanned.vtTotal
@@ -814,7 +812,7 @@ class AppShieldViewModel(application: Application) : AndroidViewModel(applicatio
                                     scanned.copy(
                                         vtMalicious = vtMal,
                                         vtTotal = vtTot,
-                                        cveCount = maxOf(scanned.cveCount, pkgCveCount)
+                                        cveCount = pkgCveCount
                                     )
                                 }
                                 val done = doneCounter.incrementAndGet()
@@ -847,10 +845,8 @@ class AppShieldViewModel(application: Application) : AndroidViewModel(applicatio
                             analyzer.quickScanSummary(existing)
                         }
 
-                        // Sync cached CVE count for this package
-                        val pkgCveCount = if (shouldSyncCloud) {
-                            cveRepo.getCachedForPackage(scanned.packageName).size
-                        } else scanned.cveCount
+                        // Sync cached CVE count strictly for this installed version
+                        val pkgCveCount = cveRepo.getCachedForPackage(scanned.packageName, scanned.versionName).size
 
                         // Reuse disk VT cache first so we never drop cached badges or waste VT quota
                         var vtMal: Int? = scanned.vtMalicious
@@ -957,7 +953,7 @@ class AppShieldViewModel(application: Application) : AndroidViewModel(applicatio
                             val sha = scanned.apkSha256
                             val merged = cur.apps.map { appItem ->
                                 if (appItem.packageName == target.packageName) {
-                                    scanned.copy(vtMalicious = vtMal, vtTotal = vtTot, cveCount = maxOf(scanned.cveCount, pkgCveCount))
+                                    scanned.copy(vtMalicious = vtMal, vtTotal = vtTot, cveCount = pkgCveCount)
                                 } else if (vtMal != null && vtTot != null && vtTot > 0 && !sha.isNullOrBlank() && appItem.apkSha256 == sha) {
                                     appItem.copy(vtMalicious = vtMal, vtTotal = vtTot)
                                 } else appItem
@@ -1121,7 +1117,9 @@ class AppShieldViewModel(application: Application) : AndroidViewModel(applicatio
                         )
                     } else report
                 }
-                val cachedCves = withContext(Dispatchers.IO) { cveRepo.getCachedForPackage(packageName) }
+                val cachedCves = withContext(Dispatchers.IO) {
+                    cveRepo.getCachedForPackage(packageName, mergedReport.summary.versionName)
+                }
                 val withCves = mergedReport.copy(
                     summary = mergedReport.summary.copy(cveCount = cachedCves.size),
                     cveFindings = cachedCves
@@ -1429,7 +1427,7 @@ class AppShieldViewModel(application: Application) : AndroidViewModel(applicatio
             }
             _uiState.update { state ->
                 val merged = state.apps.map { a ->
-                    a.copy(cveCount = maxOf(a.cveCount, cveRepo.getCachedForPackage(a.packageName).size))
+                    a.copy(cveCount = cveRepo.getCachedForPackage(a.packageName, a.versionName).size)
                 }
                 state.copy(
                     isSyncingCves = false,

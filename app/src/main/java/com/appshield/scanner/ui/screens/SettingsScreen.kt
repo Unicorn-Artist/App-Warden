@@ -5,6 +5,7 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
+import com.appshield.scanner.BuildConfig
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
@@ -921,7 +922,7 @@ fun SettingsScreen(
                     verticalArrangement = Arrangement.spacedBy(2.dp)
                 ) {
                     Text(
-                        text = "App Warden v1.0.0",
+                        text = "App Warden v${BuildConfig.VERSION_NAME}",
                         style = AppShieldTextStyles.LabelSm,
                         color = OnSurfaceVariant
                     )
