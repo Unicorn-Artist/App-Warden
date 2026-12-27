@@ -238,6 +238,14 @@ class CveRepository(private val context: Context) {
             ensureLoaded()
             val prioritized = apps
                 .filter { !it.isSystemApp || it.packageName in HIGH_PROFILE_SYSTEM_PACKAGES }
+                .sortedBy { app ->
+                    val target = buildNvdTarget(app)
+                    when {
+                        target?.virtualMatchCpe != null -> 0
+                        app.packageName in HIGH_PROFILE_SYSTEM_PACKAGES -> 1
+                        else -> 2
+                    }
+                }
                 .take(12)
 
             // 1. Query OSV.dev in parallel using each app's exact installed version
@@ -388,41 +396,60 @@ class CveRepository(private val context: Context) {
         installedVersion: String,
         isSystemOrOsPkg: Boolean
     ): List<CveFinding> {
+        val baseUrl = if (!target.virtualMatchCpe.isNullOrBlank()) {
+            // Official NVD v2.0 exact version-range query (no 120-day limit, no wildcard * noise)
+            val vms = URLEncoder.encode(target.virtualMatchCpe, "UTF-8")
+            val ver = URLEncoder.encode(installedVersion, "UTF-8")
+            "https://services.nvd.nist.gov/rest/json/cves/2.0?virtualMatchString=$vms&versionStart=$ver&versionStartType=including&versionEnd=$ver&versionEndType=including&noRejected&resultsPerPage=20"
+        } else {
+            // Fallback keyword search limited to recent 115-day window (within NVD v2.0 120-day max)
+            val enc = URLEncoder.encode(target.keyword, "UTF-8")
+            val nowMs = System.currentTimeMillis()
+            val startMs = nowMs - 115L * 24L * 60L * 60L * 1000L
+            val fmt = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.US).apply {
+                timeZone = TimeZone.getTimeZone("UTC")
+            }
+            val pubStart = URLEncoder.encode(fmt.format(Date(startMs)), "UTF-8")
+            val pubEnd = URLEncoder.encode(fmt.format(Date(nowMs)), "UTF-8")
+            "https://services.nvd.nist.gov/rest/json/cves/2.0?keywordSearch=$enc&pubStartDate=$pubStart&pubEndDate=$pubEnd&noRejected&resultsPerPage=20"
+        }
+
+        val (firstPage, totalResults) = fetchNvdPage(baseUrl, target, installedVersion, isSystemOrOsPkg)
+        if (firstPage.isNotEmpty() || totalResults <= 20) return firstPage
+
+        // NVD returns oldest CVEs first. On newer Android versions (e.g. Android 16 / 2025 floor),
+        // page 1 can contain only older CVEs that are filtered out. Fetch the newest page instead.
+        val lastStartIndex = maxOf(0, totalResults - 20)
+        val (latestPage, _) = fetchNvdPage("$baseUrl&startIndex=$lastStartIndex", target, installedVersion, isSystemOrOsPkg)
+        return latestPage
+    }
+
+    private suspend fun fetchNvdPage(
+        url: String,
+        target: NvdTarget,
+        installedVersion: String,
+        isSystemOrOsPkg: Boolean
+    ): Pair<List<CveFinding>, Int> {
         awaitNvdSlot()
         return runCatching {
-            val url = if (!target.virtualMatchCpe.isNullOrBlank()) {
-                // Official NVD v2.0 exact version-range query (no 120-day limit, no wildcard * noise)
-                val vms = URLEncoder.encode(target.virtualMatchCpe, "UTF-8")
-                val ver = URLEncoder.encode(installedVersion, "UTF-8")
-                "https://services.nvd.nist.gov/rest/json/cves/2.0?virtualMatchString=$vms&versionStart=$ver&versionStartType=including&versionEnd=$ver&versionEndType=including&noRejected&resultsPerPage=20"
-            } else {
-                // Fallback keyword search limited to recent 115-day window (within NVD v2.0 120-day max)
-                val enc = URLEncoder.encode(target.keyword, "UTF-8")
-                val nowMs = System.currentTimeMillis()
-                val startMs = nowMs - 115L * 24L * 60L * 60L * 1000L
-                val fmt = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.US).apply {
-                    timeZone = TimeZone.getTimeZone("UTC")
-                }
-                val pubStart = URLEncoder.encode(fmt.format(Date(startMs)), "UTF-8")
-                val pubEnd = URLEncoder.encode(fmt.format(Date(nowMs)), "UTF-8")
-                "https://services.nvd.nist.gov/rest/json/cves/2.0?keywordSearch=$enc&pubStartDate=$pubStart&pubEndDate=$pubEnd&noRejected&resultsPerPage=20"
-            }
             val req = Request.Builder()
                 .url(url)
                 .header("User-Agent", "AppWarden-Android/${BuildConfig.VERSION_NAME}")
                 .get()
                 .build()
             client.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) return emptyList()
+                if (!resp.isSuccessful) return emptyList<CveFinding>() to 0
                 val body = resp.body?.string().orEmpty()
-                val arr = JSONObject(body).optJSONArray("vulnerabilities") ?: return emptyList()
+                val root = JSONObject(body)
+                val totalResults = root.optInt("totalResults", 0)
+                val arr = root.optJSONArray("vulnerabilities") ?: return emptyList<CveFinding>() to totalResults
                 val out = ArrayList<CveFinding>()
                 val sdkInt = Build.VERSION.SDK_INT
-                for (i in 0 until arr.length()) {
+                // Iterate newest-first inside the page so the most recent advisories take priority
+                for (i in arr.length() - 1 downTo 0) {
                     val cve = arr.getJSONObject(i).optJSONObject("cve") ?: continue
                     val id = cve.optString("id")
                     if (id.isBlank()) continue
-                    // Strictly keep ONLY CVEs passing Android OS release year floor and CPE version bounds
                     if (!CveVersionMatcher.matchesNvdCve(
                             cve = cve,
                             productTokens = target.productTokens,
@@ -462,9 +489,9 @@ class CveRepository(private val context: Context) {
                     )
                     if (out.size >= 8) break
                 }
-                out
+                out to totalResults
             }
-        }.getOrDefault(emptyList())
+        }.getOrDefault(emptyList<CveFinding>() to 0)
     }
 
     internal fun normalizeVersion(raw: String): String =
@@ -474,7 +501,7 @@ class CveRepository(private val context: Context) {
         CveVersionMatcher.compareVersions(a, b)
 
     companion object {
-        private const val CACHE_SCHEMA_VERSION = 4
+        private const val CACHE_SCHEMA_VERSION = 5
         private const val NVD_MIN_INTERVAL_MS = 6_200L
 
         private val GENERIC_SEGMENTS = setOf(
